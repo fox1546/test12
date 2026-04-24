@@ -31,6 +31,7 @@ void HideScreenshotWindow();
 void SaveScreenshotAsPng();
 Gdiplus::Bitmap* HBitmapToGdiPlusBitmap(HBITMAP hBitmap);
 int GetEncoderClsid(const WCHAR* format, CLSID* pClsid);
+void DrawDimmedBackground(HDC hdc, int screenWidth, int screenHeight, int left, int top, int right, int bottom);
 
 int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, PWSTR pCmdLine, int nCmdShow)
 {
@@ -63,7 +64,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, PWSTR pCmdLine
     g_hMainWnd = CreateWindowEx(
         0,
         CLASS_NAME,
-        L"截屏工具",
+        L"Screenshot Tool",
         WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX,
         CW_USEDEFAULT, CW_USEDEFAULT, 300, 180,
         NULL, NULL, hInstance, NULL
@@ -113,7 +114,7 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
     case WM_CREATE:
     {
         HWND hBtnScreenshot = CreateWindow(
-            L"BUTTON", L"截屏",
+            L"BUTTON", L"Screenshot",
             WS_TABSTOP | WS_VISIBLE | WS_CHILD | BS_DEFPUSHBUTTON,
             50, 30, 80, 35,
             hwnd, (HMENU)IDC_SCREENSHOT_BUTTON,
@@ -121,7 +122,7 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
         );
 
         HWND hBtnSave = CreateWindow(
-            L"BUTTON", L"保存",
+            L"BUTTON", L"Save",
             WS_TABSTOP | WS_VISIBLE | WS_CHILD | BS_DEFPUSHBUTTON,
             150, 30, 80, 35,
             hwnd, (HMENU)IDC_SAVE_BUTTON,
@@ -129,7 +130,7 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
         );
 
         HWND hStatic = CreateWindow(
-            L"STATIC", L"热键: Ctrl+Alt+A",
+            L"STATIC", L"Hotkey: Ctrl+Alt+A",
             WS_VISIBLE | WS_CHILD | SS_CENTER,
             50, 80, 180, 30,
             hwnd, NULL,
@@ -164,7 +165,7 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
             }
             else
             {
-                MessageBox(hwnd, L"请先进行截屏！", L"提示", MB_OK | MB_ICONINFORMATION);
+                MessageBox(hwnd, L"Please take a screenshot first!", L"Info", MB_OK | MB_ICONINFORMATION);
             }
             break;
         }
@@ -203,7 +204,7 @@ void ShowScreenshotWindow()
     int nScreenHeight = GetSystemMetrics(SM_CYSCREEN);
 
     g_hScreenshotWnd = CreateWindowEx(
-        WS_EX_TOPMOST | WS_EX_LAYERED | WS_EX_TRANSPARENT,
+        WS_EX_TOPMOST | WS_EX_LAYERED,
         L"ScreenshotToolScreenshotClass",
         L"",
         WS_POPUP,
@@ -211,7 +212,7 @@ void ShowScreenshotWindow()
         NULL, NULL, (HINSTANCE)GetWindowLongPtr(g_hMainWnd, GWLP_HINSTANCE), NULL
     );
 
-    SetLayeredWindowAttributes(g_hScreenshotWnd, 0, 0, LWA_COLORKEY);
+    SetLayeredWindowAttributes(g_hScreenshotWnd, 0, 255, LWA_ALPHA);
 
     SetWindowPos(g_hScreenshotWnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE);
     ShowWindow(g_hScreenshotWnd, SW_SHOW);
@@ -248,6 +249,54 @@ void HideScreenshotWindow()
     g_bInScreenshotMode = FALSE;
 }
 
+void DrawDimmedBackground(HDC hdc, int screenWidth, int screenHeight, int left, int top, int right, int bottom)
+{
+    HDC hdcMem = CreateCompatibleDC(hdc);
+    HBITMAP hBitmap = CreateCompatibleBitmap(hdc, screenWidth, screenHeight);
+    HBITMAP hOldBitmap = (HBITMAP)SelectObject(hdcMem, hBitmap);
+
+    BitBlt(hdcMem, 0, 0, screenWidth, screenHeight, hdc, 0, 0, SRCCOPY);
+
+    HBRUSH hBrush = CreateSolidBrush(RGB(0, 0, 0));
+    RECT rc;
+
+    if (left > 0)
+    {
+        SetRect(&rc, 0, 0, left, screenHeight);
+        FillRect(hdcMem, &rc, hBrush);
+    }
+    if (right < screenWidth)
+    {
+        SetRect(&rc, right, 0, screenWidth, screenHeight);
+        FillRect(hdcMem, &rc, hBrush);
+    }
+    if (top > 0)
+    {
+        SetRect(&rc, left, 0, right, top);
+        FillRect(hdcMem, &rc, hBrush);
+    }
+    if (bottom < screenHeight)
+    {
+        SetRect(&rc, left, bottom, right, screenHeight);
+        FillRect(hdcMem, &rc, hBrush);
+    }
+
+    BLENDFUNCTION blend;
+    blend.BlendOp = AC_SRC_OVER;
+    blend.BlendFlags = 0;
+    blend.SourceConstantAlpha = 100;
+    blend.AlphaFormat = 0;
+
+    AlphaBlend(hdc, 0, 0, screenWidth, screenHeight,
+               hdcMem, 0, 0, screenWidth, screenHeight,
+               blend);
+
+    DeleteObject(hBrush);
+    SelectObject(hdcMem, hOldBitmap);
+    DeleteObject(hBitmap);
+    DeleteDC(hdcMem);
+}
+
 LRESULT CALLBACK ScreenshotWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
 {
     switch (msg)
@@ -272,6 +321,8 @@ LRESULT CALLBACK ScreenshotWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lP
             int right = max(g_ptStart.x, g_ptEnd.x);
             int bottom = max(g_ptStart.y, g_ptEnd.y);
 
+            DrawDimmedBackground(hdc, nScreenWidth, nScreenHeight, left, top, right, bottom);
+
             HPEN hPen = CreatePen(PS_SOLID, 2, RGB(255, 0, 0));
             HBRUSH hBrush = (HBRUSH)GetStockObject(NULL_BRUSH);
 
@@ -280,30 +331,6 @@ LRESULT CALLBACK ScreenshotWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lP
 
             Rectangle(hdc, left, top, right, bottom);
 
-            HBRUSH hDimBrush = CreateSolidBrush(RGBA(0, 0, 0, 100));
-
-            if (left > 0)
-            {
-                RECT rc = { 0, 0, left, nScreenHeight };
-                FillRect(hdc, &rc, hDimBrush);
-            }
-            if (right < nScreenWidth)
-            {
-                RECT rc = { right, 0, nScreenWidth, nScreenHeight };
-                FillRect(hdc, &rc, hDimBrush);
-            }
-            if (top > 0)
-            {
-                RECT rc = { left, 0, right, top };
-                FillRect(hdc, &rc, hDimBrush);
-            }
-            if (bottom < nScreenHeight)
-            {
-                RECT rc = { left, bottom, right, nScreenHeight };
-                FillRect(hdc, &rc, hDimBrush);
-            }
-
-            DeleteObject(hDimBrush);
             SelectObject(hdc, hOldPen);
             SelectObject(hdc, hOldBrush);
             DeleteObject(hPen);
@@ -368,7 +395,7 @@ LRESULT CALLBACK ScreenshotWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lP
                 DeleteDC(hdcMem);
                 ReleaseDC(NULL, hdcScreen);
 
-                MessageBox(g_hMainWnd, L"截屏完成！点击\"保存\"按钮保存图片。", L"提示", MB_OK | MB_ICONINFORMATION);
+                MessageBox(g_hMainWnd, L"Screenshot completed! Click Save button to save the image.", L"Info", MB_OK | MB_ICONINFORMATION);
             }
 
             HideScreenshotWindow();
@@ -460,21 +487,21 @@ void SaveScreenshotAsPng()
             if (status == Gdiplus::Ok)
             {
                 WCHAR szMsg[MAX_PATH + 100];
-                StringCchPrintfW(szMsg, MAX_PATH + 100, L"图片已保存到:\n%s", szPath);
-                MessageBox(g_hMainWnd, szMsg, L"保存成功", MB_OK | MB_ICONINFORMATION);
+                StringCchPrintfW(szMsg, MAX_PATH + 100, L"Image saved to:\n%s", szPath);
+                MessageBox(g_hMainWnd, szMsg, L"Save Successful", MB_OK | MB_ICONINFORMATION);
             }
             else
             {
-                MessageBox(g_hMainWnd, L"保存图片失败！", L"错误", MB_OK | MB_ICONERROR);
+                MessageBox(g_hMainWnd, L"Failed to save image!", L"Error", MB_OK | MB_ICONERROR);
             }
         }
         else
         {
-            MessageBox(g_hMainWnd, L"无法获取PNG编码器！", L"错误", MB_OK | MB_ICONERROR);
+            MessageBox(g_hMainWnd, L"Cannot get PNG encoder!", L"Error", MB_OK | MB_ICONERROR);
         }
     }
     else
     {
-        MessageBox(g_hMainWnd, L"无法获取桌面路径！", L"错误", MB_OK | MB_ICONERROR);
+        MessageBox(g_hMainWnd, L"Cannot get desktop path!", L"Error", MB_OK | MB_ICONERROR);
     }
 }
